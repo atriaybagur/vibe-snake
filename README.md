@@ -44,7 +44,6 @@ Other scripts:
 npm test          # game-logic unit tests (Vitest)
 npm run lint      # ESLint
 npm run build     # production build in dist/
-npm run deploy    # build and publish dist/ to the gh-pages branch
 ```
 
 ## How it's built
@@ -66,7 +65,11 @@ src/
 
 The game advances in fixed ticks. Each animation frame, the renderer draws the snake part-way between the last tick and the current one, so movement is smooth whatever the tick speed or screen refresh rate.
 
-The site is served from GitHub Pages at `/vibe-snake/`. If you fork it under another name, change `base` in `vite.config.js`.
+## Deploying
+
+Every push to `main` is checked (lint, tests, build) and then published to GitHub Pages by [the CI workflow](.github/workflows/ci.yml). Pull requests run the same checks without publishing. You can also re-publish by hand from the Actions tab with **Run workflow**.
+
+The site is served at `/vibe-snake/`. If you fork it under another name, change `base` in `vite.config.js` and set **Settings → Pages → Source** to **GitHub Actions**.
 
 ## Credits
 
