@@ -1,1 +1,5 @@
-import SnakeGame from "./SnakeGame"; export default function App(){ return <SnakeGame/> }
+import SnakeGame from "./SnakeGame.jsx";
+
+export default function App() {
+  return <SnakeGame />;
+}

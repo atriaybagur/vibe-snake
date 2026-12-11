@@ -1,311 +1,382 @@
-import React, { useEffect, useRef, useState, useCallback } from "react";
-import { Button } from "@/components/ui/button";
-import { Pause, Play, RotateCcw } from "lucide-react";
-import { motion, AnimatePresence } from "framer-motion";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Pause, Play, RotateCcw, Volume2, VolumeX } from "lucide-react";
+import { DIRECTIONS, PACES, createGame, queueTurn, setPaused, step, tickDelay } from "./game/engine.js";
+import { COLORS, burst, draw } from "./game/render.js";
+import { sfx } from "./game/sound.js";
+import { useStored } from "./useStored.js";
 
-const GRID = 20;
-const TILE = 20;
-const CANVAS = GRID * TILE;
-
-const DIRS = {
-  ArrowUp: { x: 0, y: -1 },
-  ArrowDown: { x: 0, y: 1 },
-  ArrowLeft: { x: -1, y: 0 },
-  ArrowRight: { x: 1, y: 0 },
+const KEY_DIRS = {
+  ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
+  w: "up", s: "down", a: "left", d: "right",
+  W: "up", S: "down", A: "left", D: "right",
 };
 
-const FRUITS = ["🍎","🍒","🍌","🍇","🍊","🍉","🍓","🥝"];
+const WALL_OPTIONS = [
+  { value: false, label: "Wrap" },
+  { value: true, label: "Walls" },
+];
 
-function randCell(exclude = new Set()) {
-  while (true) {
-    const x = Math.floor(Math.random() * GRID);
-    const y = Math.floor(Math.random() * GRID);
-    const key = `${x},${y}`;
-    if (!exclude.has(key)) return { x, y };
-  }
-}
-
-function randFruit() {
-  return FRUITS[Math.floor(Math.random() * FRUITS.length)];
-}
-
-function useInterval(callback, delay) {
-  const savedCallback = useRef(() => {});
-  useEffect(() => {
-    savedCallback.current = callback;
-  }, [callback]);
-
-  useEffect(() => {
-    if (delay == null) return;
-    const id = setInterval(() => savedCallback.current(), delay);
-    return () => clearInterval(id);
-  }, [delay]);
-}
+const prefersCalm = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
 
 export default function SnakeGame() {
-  const canvasRef = useRef(null);
-  const [snake, setSnake] = useState(() => [
-    { x: 10, y: 10 },
-    { x: 9, y: 10 },
-    { x: 8, y: 10 },
-  ]);
-  const [dir, setDir] = useState({ x: 1, y: 0 });
-  const [pendingDir, setPendingDir] = useState({ x: 1, y: 0 });
-  const [food, setFood] = useState(() => randCell(new Set(["10,10", "9,10", "8,10"])));
-  const [fruitEmoji, setFruitEmoji] = useState(randFruit());
+  const [pace, setPace] = useStored("vibe-snake:pace", "normal");
+  const [walls, setWalls] = useStored("vibe-snake:walls", false);
+  const [soundOn, setSoundOn] = useStored("vibe-snake:sound", true);
+  const [bests, setBests] = useStored("vibe-snake:bests", {});
+  const bestKey = `${pace}:${walls ? "walls" : "wrap"}`;
+  const best = bests[bestKey] ?? 0;
+
+  const [status, setStatus] = useState("ready");
   const [score, setScore] = useState(0);
-  const [high, setHigh] = useState(() => {
-    const v = localStorage.getItem("snake-highscore");
-    return v ? Number(v) : 0;
-  });
-  const [speed, setSpeed] = useState(120);
-  const [paused, setPaused] = useState(false);
-  const [over, setOver] = useState(false);
+  const [newBest, setNewBest] = useState(false);
 
-  const touchStart = useRef(null);
-  const handleTouchStart = (e) => {
-    const t = e.touches[0];
-    touchStart.current = { x: t.clientX, y: t.clientY };
-  };
-  const handleTouchEnd = (e) => {
-    if (!touchStart.current) return;
-    const t = e.changedTouches[0];
-    const dx = t.clientX - touchStart.current.x;
-    const dy = t.clientY - touchStart.current.y;
-    const ax = Math.abs(dx);
-    const ay = Math.abs(dy);
-    if (Math.max(ax, ay) < 24) return;
-    if (ax > ay) {
-      if (dx > 0) changeDir("ArrowRight");
-      else changeDir("ArrowLeft");
-    } else {
-      if (dy > 0) changeDir("ArrowDown");
-      else changeDir("ArrowUp");
-    }
-  };
+  const canvasRef = useRef(null);
+  const boardRef = useRef(null);
+  const gameRef = useRef(null);
+  const fxRef = useRef({ particles: [], foodBornAt: 0, diedAt: null, calm: prefersCalm() });
+  const accRef = useRef(0);
 
-  const changeDir = useCallback((key) => {
-    const d = DIRS[key];
-    if (!d) return;
-    if (d.x === -dir.x && d.y === -dir.y) return;
-    setPendingDir(d);
-  }, [dir]);
+  // Values the animation loop needs without restarting it.
+  const live = useRef({});
+  live.current = { pace, soundOn, best, bestKey };
 
-  useEffect(() => {
-    const onKey = (e) => {
-      if (DIRS[e.key]) {
-        e.preventDefault();
-        changeDir(e.key);
-      }
-      if (e.key === " " || e.key === "Enter") {
-        e.preventDefault();
-        togglePause();
-      }
-      if (e.key.toLowerCase() === "r") restart();
-    };
-    window.addEventListener("keydown", onKey, { passive: false });
-    return () => window.removeEventListener("keydown", onKey);
-  }, [changeDir]);
+  const sync = useCallback((g) => {
+    setStatus(g.status);
+    setScore(g.score);
+  }, []);
 
   const restart = useCallback(() => {
-    setSnake([
-      { x: 10, y: 10 },
-      { x: 9, y: 10 },
-      { x: 8, y: 10 },
-    ]);
-    setDir({ x: 1, y: 0 });
-    setPendingDir({ x: 1, y: 0 });
-    setFood(randCell(new Set(["10,10", "9,10", "8,10"])));
-    setFruitEmoji(randFruit());
-    setScore(0);
-    setOver(false);
-    setPaused(false);
-  }, []);
+    gameRef.current = createGame({ cols: 20, rows: 20, walls });
+    accRef.current = 0;
+    Object.assign(fxRef.current, { particles: [], foodBornAt: performance.now(), diedAt: null });
+    setNewBest(false);
+    sync(gameRef.current);
+  }, [walls, sync]);
+
+  // A new game whenever the rules change.
+  useEffect(() => restart(), [restart, pace]);
+
+  const turn = useCallback(
+    (name) => {
+      const g = gameRef.current;
+      if (!g) return;
+      if (live.current.soundOn) sfx.unlock();
+      const next = queueTurn(g, DIRECTIONS[name]);
+      if (next !== g) {
+        gameRef.current = next;
+        if (next.status !== g.status) sync(next);
+      }
+    },
+    [sync],
+  );
 
   const togglePause = useCallback(() => {
-    setPaused((p) => !p);
+    const g = gameRef.current;
+    if (!g) return;
+    if (g.status === "over" || g.status === "won") return restart();
+    if (g.status === "ready") return turn(Object.keys(DIRECTIONS).find((k) => DIRECTIONS[k] === g.dir));
+    gameRef.current = setPaused(g, g.status === "playing");
+    sync(gameRef.current);
+  }, [restart, sync, turn]);
+
+  // Keyboard.
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const onButton = e.target instanceof HTMLElement && e.target.closest("button, input, select");
+      if (KEY_DIRS[e.key]) {
+        e.preventDefault();
+        turn(KEY_DIRS[e.key]);
+      } else if ((e.key === " " || e.key === "Enter") && !onButton) {
+        e.preventDefault();
+        togglePause();
+      } else if (e.key === "p" || e.key === "P" || e.key === "Escape") {
+        const g = gameRef.current;
+        if (g?.status === "playing" || g?.status === "paused") togglePause();
+      } else if (e.key === "r" || e.key === "R") {
+        restart();
+      } else if (e.key === "m" || e.key === "M") {
+        setSoundOn((on) => !on);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [turn, togglePause, restart, setSoundOn]);
+
+  // Pause when the tab is hidden or the window loses focus.
+  useEffect(() => {
+    const pause = () => {
+      const g = gameRef.current;
+      if (g?.status === "playing") {
+        gameRef.current = setPaused(g, true);
+        sync(gameRef.current);
+      }
+    };
+    const onVisibility = () => document.hidden && pause();
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", pause);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", pause);
+    };
+  }, [sync]);
+
+  // Swipes on the board: a turn fires as soon as the finger has moved far
+  // enough, and the origin resets so you can chain turns without lifting.
+  useEffect(() => {
+    const el = boardRef.current;
+    if (!el) return;
+    let origin = null;
+    let moved = false;
+    const start = (e) => {
+      const t = e.touches[0];
+      origin = { x: t.clientX, y: t.clientY };
+      moved = false;
+    };
+    const move = (e) => {
+      if (!origin) return;
+      e.preventDefault();
+      const t = e.touches[0];
+      const dx = t.clientX - origin.x;
+      const dy = t.clientY - origin.y;
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < 22) return;
+      turn(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "down" : "up");
+      origin = { x: t.clientX, y: t.clientY };
+      moved = true;
+    };
+    const end = (e) => {
+      if (origin && !moved && e.target === canvasRef.current) {
+        const s = gameRef.current?.status;
+        if (s === "ready" || s === "paused") togglePause();
+      }
+      origin = null;
+    };
+    el.addEventListener("touchstart", start, { passive: true });
+    el.addEventListener("touchmove", move, { passive: false });
+    el.addEventListener("touchend", end);
+    return () => {
+      el.removeEventListener("touchstart", start);
+      el.removeEventListener("touchmove", move);
+      el.removeEventListener("touchend", end);
+    };
+  }, [turn, togglePause]);
+
+  // Keep the canvas crisp at any size and pixel density.
+  const sizeRef = useRef({ size: 400, dpr: 1 });
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ro = new ResizeObserver(([entry]) => {
+      const size = entry.contentRect.width;
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
+      canvas.width = Math.round(size * dpr);
+      canvas.height = Math.round(size * dpr);
+      sizeRef.current = { size, dpr };
+    });
+    ro.observe(canvas);
+    return () => ro.disconnect();
   }, []);
 
-  useInterval(() => {
-    if (paused || over) return;
+  // The loop: fixed-step game ticks, rendered every animation frame.
+  useEffect(() => {
+    const ctx = canvasRef.current.getContext("2d");
+    const fx = fxRef.current;
+    const motionQuery = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const onMotion = () => (fx.calm = motionQuery.matches);
+    motionQuery?.addEventListener?.("change", onMotion);
 
-    setDir(pendingDir);
-    setSnake((prev) => {
-      const head = prev[0];
-      let next = { x: head.x + pendingDir.x, y: head.y + pendingDir.y };
-      if (next.x < 0) next.x = GRID - 1;
-      if (next.x >= GRID) next.x = 0;
-      if (next.y < 0) next.y = GRID - 1;
-      if (next.y >= GRID) next.y = 0;
+    let raf;
+    let last = performance.now();
+    const frame = (now) => {
+      const dt = Math.min(now - last, 250);
+      last = now;
+      let g = gameRef.current;
+      if (!g) {
+        raf = requestAnimationFrame(frame);
+        return;
+      }
+      const { pace, soundOn } = live.current;
 
-      for (let i = 0; i < prev.length; i++) {
-        if (prev[i].x === next.x && prev[i].y === next.y) {
-          setOver(true);
-          return prev;
+      if (g.status === "playing") {
+        accRef.current += dt;
+        let delay = tickDelay(pace, g.fruitsEaten);
+        while (accRef.current >= delay && g.status === "playing") {
+          accRef.current -= delay;
+          const before = g;
+          const result = step(g);
+          g = result.state;
+          for (const ev of result.events) {
+            if (ev === "ate") {
+              burst(fx.particles, before.food, COLORS.fruit, fx.calm ? 0 : 14);
+              fx.foodBornAt = now;
+              if (soundOn) sfx.eat();
+            } else if (ev === "ate-bonus") {
+              burst(fx.particles, before.bonus, COLORS.star, fx.calm ? 0 : 24);
+              if (soundOn) sfx.bonus();
+            } else if (ev === "bonus-spawned") {
+              if (soundOn) sfx.bonusAppears();
+            } else if (ev === "died") {
+              fx.diedAt = now;
+              if (soundOn) sfx.die();
+            } else if (ev === "won") {
+              if (soundOn) sfx.win();
+            }
+          }
+          delay = tickDelay(pace, g.fruitsEaten);
+        }
+        if (g !== gameRef.current) {
+          gameRef.current = g;
+          if (g.status !== "playing") accRef.current = 0;
+          if (g.status === "over" || g.status === "won") {
+            const { best, bestKey } = live.current;
+            if (g.score > best) {
+              setBests((b) => ({ ...b, [bestKey]: g.score }));
+              setNewBest(true);
+            }
+          }
+          sync(g);
         }
       }
 
-      const newSnake = [next, ...prev];
-      if (next.x === food.x && next.y === food.y) {
-        setScore((s) => s + 10);
-        const exclude = new Set(newSnake.map((c) => `${c.x},${c.y}`));
-        setFood(randCell(exclude));
-        setFruitEmoji(randFruit());
-      } else {
-        newSnake.pop();
-      }
-      return newSnake;
-    });
-  }, speed);
+      const alpha = g.status === "over" || g.status === "won" ? 1 : Math.min(1, accRef.current / tickDelay(pace, g.fruitsEaten));
+      const { size, dpr } = sizeRef.current;
+      draw(ctx, { state: g, alpha, now, dt, size, dpr, fx });
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(raf);
+      motionQuery?.removeEventListener?.("change", onMotion);
+    };
+  }, [sync, setBests]);
 
-  useEffect(() => {
-    if (score > high) {
-      setHigh(score);
-      localStorage.setItem("snake-highscore", String(score));
-    }
-  }, [score, high]);
-
-  useEffect(() => {
-    const ctx = canvasRef.current?.getContext("2d");
-    if (!ctx) return;
-    ctx.fillStyle = "#0b1020";
-    ctx.fillRect(0, 0, CANVAS, CANVAS);
-
-    ctx.strokeStyle = "#18213d";
-    ctx.lineWidth = 1;
-    for (let i = 0; i <= GRID; i++) {
-      ctx.beginPath();
-      ctx.moveTo(i * TILE + 0.5, 0);
-      ctx.lineTo(i * TILE + 0.5, CANVAS);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(0, i * TILE + 0.5);
-      ctx.lineTo(CANVAS, i * TILE + 0.5);
-      ctx.stroke();
-    }
-
-    ctx.font = `${TILE - 4}px sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(fruitEmoji, food.x * TILE + TILE / 2, food.y * TILE + TILE / 2);
-
-    ctx.fillStyle = "#22c55e";
-    snake.forEach((cell, i) => {
-      const r = i === 0 ? 6 : 4;
-      ctx.beginPath();
-      ctx.roundRect(cell.x * TILE + 2, cell.y * TILE + 2, TILE - 4, TILE - 4, r);
-      ctx.fill();
-      if (i === 0) {
-        // draw tongue
-        ctx.strokeStyle = "#f87171";
-        ctx.lineWidth = 2;
-        const cx = cell.x * TILE + TILE / 2;
-        const cy = cell.y * TILE + TILE / 2;
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(cx + dir.x * TILE / 2, cy + dir.y * TILE / 2);
-        ctx.stroke();
-      }
-    });
-  }, [snake, food, fruitEmoji, dir]);
-
-  const speedLabel = speed <= 80 ? "Fast" : speed >= 160 ? "Chill" : "Normal";
+  const shownBest = Math.max(best, status === "playing" || status === "paused" ? score : 0);
+  const midGame = status === "playing" || status === "paused";
 
   return (
-    <div className="min-h-screen w-full bg-slate-900 text-slate-100 flex items-center justify-center p-4">
-      <div className="w-full max-w-3xl grid md:grid-cols-[420px,1fr] gap-6 items-start">
-        <div className="bg-slate-800 rounded-2xl shadow-xl p-4 flex flex-col items-center gap-4 relative">
-          <div className="w-[400px] h-[400px] rounded-2xl overflow-hidden ring-1 ring-slate-700 relative">
-            <canvas
-              ref={canvasRef}
-              width={CANVAS}
-              height={CANVAS}
-              className="w-full h-full touch-none"
-              onTouchStart={handleTouchStart}
-              onTouchEnd={handleTouchEnd}
-            />
-            <AnimatePresence>
-              {over && (
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  className="absolute inset-0 bg-black/60 flex flex-col items-center justify-center text-center p-4"
-                >
-                  <div className="text-2xl font-bold mb-2">Game Over</div>
-                  <div className="mb-4">You scored {score}. {score >= high ? "New high score!" : ""}</div>
-                  <Button onClick={restart} variant="secondary" className="rounded-2xl">Play again</Button>
-                </motion.div>
-              )}
-            </AnimatePresence>
+    <main className="app">
+      <header className="top">
+        <h1 className="wordmark">vibe snake</h1>
+        <dl className="scores">
+          <div className="score">
+            <dt>Score</dt>
+            <dd key={score} className="pop">{score}</dd>
           </div>
+          <div className="score best">
+            <dt>Best</dt>
+            <dd>{shownBest}</dd>
+          </div>
+        </dl>
+      </header>
 
-          <div className="flex items-center gap-2 flex-wrap justify-center">
-            <Button onClick={togglePause} variant="secondary" className="rounded-2xl">
-              {paused ? (
-                <span className="inline-flex items-center gap-2"><Play className="w-4 h-4" /> Resume</span>
-              ) : (
-                <span className="inline-flex items-center gap-2"><Pause className="w-4 h-4" /> Pause</span>
-              )}
-            </Button>
-            <Button onClick={restart} className="rounded-2xl">
-              <RotateCcw className="w-4 h-4 mr-2" /> Restart
-            </Button>
-            <div className="flex items-center gap-2 bg-slate-700/60 px-3 py-2 rounded-xl">
-              <label className="text-sm opacity-80">Speed</label>
-              <input
-                type="range"
-                min={60}
-                max={220}
-                step={10}
-                value={speed}
-                onChange={(e) => setSpeed(Number(e.target.value))}
-                className="accent-emerald-400"
-              />
-              <span className="text-xs px-2 py-0.5 rounded-lg bg-slate-900/60">{speedLabel}</span>
-            </div>
-          </div>
+      <div className="board" ref={boardRef}>
+        <canvas ref={canvasRef} aria-label="Snake board" role="img" />
+        <Overlay status={status} score={score} best={best} newBest={newBest} onStart={togglePause} onRestart={restart} />
+      </div>
 
-          {/* Add arrow buttons for mobile controls */}
-          <div className="flex justify-center gap-4 mt-4">
-            <Button onClick={() => changeDir("ArrowUp")} className="rounded-2xl">⬆️</Button>
-          </div>
-          <div className="flex justify-center gap-4">
-            <Button onClick={() => changeDir("ArrowLeft")} className="rounded-2xl">⬅️</Button>
-            <Button onClick={() => changeDir("ArrowDown")} className="rounded-2xl">⬇️</Button>
-            <Button onClick={() => changeDir("ArrowRight")} className="rounded-2xl">➡️</Button>
-          </div>
-
-          <p className="text-xs opacity-70">Controls: Arrow Keys • Space/Enter to Pause • R to Restart • Swipe on mobile</p>
-        </div>
-
-        <div className="flex flex-col gap-4">
-          <div className="bg-slate-800 rounded-2xl shadow-xl p-5">
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="text-sm opacity-70">Score</div>
-                <motion.div key={score} initial={{ scale: 0.9 }} animate={{ scale: 1 }} className="text-3xl font-semibold">
-                  {score}
-                </motion.div>
-              </div>
-              <div className="text-right">
-                <div className="text-sm opacity-70">Best</div>
-                <div className="text-3xl font-semibold">{high}</div>
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-slate-800 rounded-2xl shadow-xl p-5 space-y-3">
-            <h2 className="text-lg font-semibold">How to play</h2>
-            <ul className="list-disc list-inside opacity-80 space-y-1 text-sm">
-              <li>Use arrow keys (or swipe) to steer the snake.</li>
-              <li>Eat the fruit to grow and earn points.</li>
-              <li>Don’t run into yourself.</li>
-              <li>Adjust speed for more challenge.</li>
-            </ul>
-          </div>
+      <div className="controls">
+        <Segmented
+          label="Pace"
+          value={pace}
+          onChange={setPace}
+          options={Object.entries(PACES).map(([value, p]) => ({ value, label: p.label }))}
+        />
+        <Segmented label="Edges" value={walls} onChange={setWalls} options={WALL_OPTIONS} />
+        <div className="icon-buttons">
+          <button
+            className="icon"
+            onClick={togglePause}
+            aria-label={status === "playing" ? "Pause" : "Play"}
+            title={status === "playing" ? "Pause (Space)" : "Play (Space)"}
+          >
+            {status === "playing" ? <Pause /> : <Play />}
+          </button>
+          <button className="icon" onClick={restart} aria-label="Restart" title="Restart (R)">
+            <RotateCcw />
+          </button>
+          <button
+            className="icon"
+            onClick={() => setSoundOn(!soundOn)}
+            aria-label={soundOn ? "Mute sound" : "Turn sound on"}
+            aria-pressed={!soundOn}
+            title={soundOn ? "Mute (M)" : "Sound on (M)"}
+          >
+            {soundOn ? <Volume2 /> : <VolumeX />}
+          </button>
         </div>
       </div>
+      {midGame && <p className="settings-note">Changing pace or edges starts a new game.</p>}
+
+      <DPad onTurn={turn} />
+
+      <p className="keys">
+        <span><kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd> or <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to steer</span>
+        <span><kbd>Space</kbd> to pause</span>
+        <span><kbd>R</kbd> to restart</span>
+        <span><kbd>M</kbd> to mute</span>
+      </p>
+    </main>
+  );
+}
+
+function Overlay({ status, score, best, newBest, onStart, onRestart }) {
+  if (status === "playing") return null;
+  return (
+    <div className={`overlay overlay-${status}`}>
+      {status === "ready" && (
+        <>
+          <p className="overlay-title">
+            <span className="for-keys">Press an arrow key to start</span>
+            <span className="for-touch">Swipe or tap an arrow to start</span>
+          </p>
+          <p className="overlay-sub">Eat fruit to grow. Catch a star before it fades for 50 points.</p>
+        </>
+      )}
+      {status === "paused" && (
+        <>
+          <p className="overlay-title">Paused</p>
+          <button className="primary" onClick={onStart}>
+            <Play /> Resume
+          </button>
+        </>
+      )}
+      {(status === "over" || status === "won") && (
+        <>
+          <p className="overlay-title">{status === "won" ? "You filled the board" : "Game over"}</p>
+          <p className="overlay-score">{score}</p>
+          <p className="overlay-sub">{newBest ? "That's a new best." : `Your best is ${best}.`}</p>
+          <button className="primary" onClick={onRestart} autoFocus>
+            <RotateCcw /> Play again
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Segmented({ label, value, options, onChange }) {
+  return (
+    <fieldset className="segmented">
+      <legend>{label}</legend>
+      {options.map((o) => (
+        <button key={String(o.value)} aria-pressed={o.value === value} onClick={() => onChange(o.value)}>
+          {o.label}
+        </button>
+      ))}
+    </fieldset>
+  );
+}
+
+function DPad({ onTurn }) {
+  const press = (dir) => (e) => {
+    e.preventDefault();
+    onTurn(dir);
+  };
+  return (
+    <div className="dpad" aria-label="Direction pad">
+      <button className="up" onPointerDown={press("up")} aria-label="Up"><ArrowUp /></button>
+      <button className="left" onPointerDown={press("left")} aria-label="Left"><ArrowLeft /></button>
+      <button className="down" onPointerDown={press("down")} aria-label="Down"><ArrowDown /></button>
+      <button className="right" onPointerDown={press("right")} aria-label="Right"><ArrowRight /></button>
     </div>
   );
 }
