@@ -74,3 +74,7 @@ The site is served at `/vibe-snake/`. If you fork it under another name, change 
 ## Credits
 
 Typeface: [Bricolage Grotesque](https://fonts.google.com/specimen/Bricolage+Grotesque), self-hosted via Fontsource. Icons: [Lucide](https://lucide.dev).
+
+## License
+
+[MIT](LICENSE). The Bricolage Grotesque typeface is licensed separately under the SIL Open Font License.
