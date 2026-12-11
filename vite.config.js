@@ -1,9 +1,8 @@
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
-import path from 'path'
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
 
 export default defineConfig({
   plugins: [react()],
-  base: '/vibe-snake/', // MUST match repo name
-  resolve: { alias: { '@': path.resolve(__dirname, './src') } },
-})
+  // Served from https://atriaybagur.github.io/vibe-snake/ — must match the repo name.
+  base: "/vibe-snake/",
+});
